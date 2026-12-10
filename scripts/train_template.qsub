@@ -1,0 +1,45 @@
+#!/bin/bash -l
+# train_template.qsub - fine-tune one curriculum stage of the LanderPi lift policy (SGE / qsub, one L40S GPU).
+# Generic template derived from the real stage jobs. Fill the placeholders:
+#   ${PROJECT_DIR}  cluster project folder that holds the Isaac Lab container wrapper and your runs
+#   ${SCC_USER}     your cluster user name (folder name under ${PROJECT_DIR}/users and /logs)
+#   ${SGE_PROJECT}  your SGE project / allocation name
+# Submit:  qsub -v TAG=wa80,START=ud75,PCT=80,ITERS=25,SEED=11 train_template.qsub
+#$ -P ${SGE_PROJECT}
+#$ -N lp_lift
+#$ -j y
+#$ -l h_rt=00:45:00
+#$ -l gpus=1
+#$ -l gpu_t=L40S
+#$ -pe omp 8
+#$ -l mem_per_core=4G
+
+PROJ=${PROJECT_DIR}
+U=$PROJ/users/${SCC_USER}
+REPO=$U/manimo-landerpi-rl
+LOG=$PROJ/logs/${SCC_USER}/lp_lift_${TAG}_${JOB_ID}.txt
+RUN=$U/lift_landerpi_${TAG}
+START_PT=$U/lift_landerpi_${START}/model_final.pt
+export PYTHONUNBUFFERED=1
+
+source "$REPO/scripts/lp_env.sh"
+export LP_HOME=$(python3 "$REPO/scripts/home_pose.py" "$PCT" | cut -d= -f2)
+export LP_ROBOT_USD=${LP_ROBOT_USD:?set LP_ROBOT_USD to the LanderPi USD}
+
+[ -f "$START_PT" ] || { echo "missing start model $START_PT" | tee -a "$LOG"; exit 1; }
+[ -e "$RUN" ] && { echo "folder $RUN already exists, STOP" | tee -a "$LOG"; exit 1; }
+mkdir -p "$RUN"; MARK=$RUN/.start_marker; touch "$MARK"
+echo "tag=$TAG start=$START pct=$PCT LP_HOME=$LP_HOME iters=$ITERS seed=$SEED lr=$LP_LR envs=4096" | tee -a "$LOG"
+
+# isaaclab_run.sh = site wrapper that starts the Isaac Lab 3.0 container and runs the command inside it
+env -u DISPLAY timeout 2460 "$PROJ/scripts/isaaclab_run.sh" env PYTHONPATH="$REPO/task" \
+  ./isaaclab.sh -p scripts/reinforcement_learning/train.py --rl_library rsl_rl \
+  --task Isaac-Lift-LanderPi --checkpoint "$START_PT" --num_envs 4096 --max_iterations "$ITERS" --seed "$SEED" \
+  --device cuda:0 >> "$LOG" 2>&1
+rc=$?
+echo "exit code: $rc" | tee -a "$LOG"
+NEWRUN=$(find "$PROJ/logs/${SCC_USER}/rsl_rl/lift_landerpi" -mindepth 1 -maxdepth 1 -type d -newer "$MARK" | sort | tail -1)
+LAST=$(ls -v "$NEWRUN"/model_*.pt 2>/dev/null | tail -1)
+[ -n "$LAST" ] && cp -p "$LAST" "$RUN/model_final.pt" && cp -rp "$NEWRUN/params" "$RUN/params"
+rm -f "$MARK"
+exit $rc

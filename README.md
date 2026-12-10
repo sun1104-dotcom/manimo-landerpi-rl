@@ -1,0 +1,108 @@
+# manimo-landerpi-rl
+
+**Reinforcement learning (PPO, Isaac Lab) that teaches a 5-joint Hiwonder LanderPi arm to grasp and lift small objects, trained on a GPU cluster and exported to ONNX for the robot's Raspberry Pi 5.**
+
+![Simulated grasp and lift in Isaac Sim](docs/media/sim_grasp_lift.gif)
+
+*Isaac Sim: the trained policy grasping and lifting objects of different shapes.*
+
+## My role
+
+- Designed the RL training task and reward shaping: reach → lift → randomised objects → camera noise → motion rule → start-pose curriculum.
+- Built the start-pose curriculum that moves training from the arm-up pose toward the real robot's folded HOME pose.
+- Ran the cluster training and evaluation jobs, defined the evaluation metrics and pass gates, and selected the models.
+- Team project (BU EC601 "ManiMo", Fall 2026) with **Cheongjae Lee**, who built the Isaac Sim + ROS 2 simulation, the real-robot deployment and the camera perception. Those parts are not in this repo.
+
+## Results (simulation)
+
+| Stage | Model | Metric | Result | Eval envs |
+|---|---|---|---|---|
+| Reach | v2cl | median settled TCP error | 1.49 cm (98.4 % of settled steps within 3 cm) | one recorded rollout |
+| Lift, 30 mm cube | f4b | steps with the cube held ≥ 4 cm | 76 % | one 900-step rollout |
+| Lift, base policy (arm-up start) | r6 | G (grasp done and still lifted) | **0.936** | 512 |
+| | r6 | lifted ≥ 4 cm / no drop | 0.973 / 0.906 | 512 |
+| Same policy started from the real HOME pose | r6 | G | 0.242 | 512 |
+| Start-pose curriculum, 75 % toward HOME | ud75 | G | **0.891** / 0.835 | 512 / 2048 |
+| Start-pose curriculum, 80 % toward HOME | wa80 | G | **0.867** / 0.838 | 512 / 2048 |
+
+Metric definitions, every curriculum stage and the failed runs are in [docs/results.md](docs/results.md).
+G values from different evaluation conditions are not directly comparable.
+
+**Real robot:** the trained policy `ft6` was run on the physical LanderPi and lifted a cube (single object type; no varied-object test on the real robot).
+
+![Real LanderPi lifting a cube](docs/media/real_robot_cube.gif)
+
+
+## Method
+
+- **Simulator / RL:** Isaac Lab 3.0 (Isaac Sim 6.2), rsl_rl PPO, 4096 parallel envs, one L40S GPU per job, fixed learning rate (3e-4 from scratch, 5e-5 for curriculum fine-tunes).
+- **Policy:** MLP 35 → 64 → 64 → 6 (ELU), 30 Hz (physics 120 Hz, decimation 4). Outputs: 5 arm joint targets + 1 gripper open/close.
+- **Observations (35):** joint positions and velocities (arm + jaws), last action, object position, TCP-to-object vector, object descriptor (width, height, shape), lying-object features, cone flag. Object terms carry camera-like noise, latency and a field-of-view check.
+- **Domain randomisation:** object mass 10–80 g, friction 0.2–0.8; several object shapes and sizes during the L3 stages; the final stages use 3 cm cubes.
+- **Rewards:** staged reach terms, grasp saturating at the object width, carry-up and lift-band rewards, penalties for joint limits, slip, drops, holding the object at the robot base, wandering while holding, re-grasping, and motion-rule violations.
+- **Motion rule** (`j1rule.py`): joint 1 state machine, at most two joints moving at a time, no dithering.
+- **Curriculum:** the reset pose moves N % toward HOME per stage, short fine-tunes (10–50 iterations), a pass gate on G per stage.
+
+## Lessons
+
+- **Reward hacking:** paying only for "object goes up" made the arm fold back onto its body; a lift band and a joint-limit penalty fixed it.
+- **Keep the best, not the last:** 450 more iterations on r6 dropped G from 0.936 to 0.439.
+- **Resuming restores the old learning rate:** two fine-tunes with different requested LRs gave identical files; a small patch now resets the LR after loading.
+- **Big jumps fail, small steps work:** fine-tuning r6 directly at the HOME pose never beat the baseline; moving the start pose in small stages reached 80 %.
+- **Fixed LR over adaptive LR:** an adaptive schedule diverged to NaN twice in the first stage.
+
+The full story with numbers: [docs/training_journey.md](docs/training_journey.md).
+
+## Repository layout
+
+```
+task/landerpi_reach/   Isaac Lab task package (registers Isaac-Reach-LanderPi and Isaac-Lift-LanderPi)
+  cfg.py               robot, Reach env, PPO runner config (+ LP_RESET_LR / LP_FRESH_OPT / LP_WARMUP_ITERS patches)
+  cfg_lift.py          Lift env: objects, observations, rewards, events (all switches via LP_* environment variables)
+  lift_mdp.py          custom observation / reward / reset terms, camera-noise model
+  j1rule.py            motion-rule action term
+scripts/
+  lp_env.sh            the LP_* settings of the final curriculum stages
+  home_pose.py         reset pose for curriculum stage N %
+  train_template.qsub  one curriculum stage (SGE job template, placeholders)
+  eval_template.qsub   evaluation on 512 / 2048 envs
+  eval_lp_lift.py      evaluation script (prints G and the other metrics)
+  record_lp_lift.py    record a rollout to .npz on a headless cluster
+  replay_lp_lift.py    replay that .npz in Isaac Sim's Script Editor
+  export_onnx.py       checkpoint → ONNX (actor only, no PyTorch needed)
+models/                r6, ud75, wa80 as ONNX + models.md (md5, source checkpoints)
+docs/                  results.md, training_journey.md
+```
+
+## How to run
+
+Requirements: Isaac Lab 3.0 with rsl_rl (the jobs used the Isaac Lab 3.0 container on an SGE cluster), the LanderPi robot USD (**not included**; set `LP_ROBOT_USD`), and for the ONNX export numpy, onnx and onnxruntime.
+
+```bash
+# 1. make the task importable and set the robot asset
+export PYTHONPATH=$PWD/task:$PYTHONPATH
+export LP_ROBOT_USD=/path/to/landerpi_mecanum.usda
+
+# 2. one curriculum stage (inside Isaac Lab)
+source scripts/lp_env.sh
+export LP_HOME=$(python3 scripts/home_pose.py 80 | cut -d= -f2)
+./isaaclab.sh -p scripts/reinforcement_learning/train.py --rl_library rsl_rl --task Isaac-Lift-LanderPi \
+  --checkpoint /path/to/previous_stage/model_final.pt --num_envs 4096 --max_iterations 25 --seed 11
+
+# 3. evaluate
+EVAL_STEPS=900 ./isaaclab.sh -p scripts/eval_lp_lift.py --task Isaac-Lift-LanderPi \
+  --checkpoint /path/to/model_final.pt --num_envs 512
+
+# 4. export the actor to ONNX
+python3 scripts/export_onnx.py /path/to/model_final.pt my_policy
+```
+
+On an SGE cluster use `scripts/train_template.qsub` / `scripts/eval_template.qsub` (fill `${PROJECT_DIR}`, `${SCC_USER}`, `${SGE_PROJECT}`).
+Note: the commands above follow the original job files but were not re-run from this repo layout.
+
+## Credits
+
+- Team project for BU EC601 (Fall 2026) with Cheongjae Lee (simulation, ROS 2, real-robot deployment, perception).
+- Training ran on the Boston University Shared Computing Cluster.
+- AI use: development used Claude (chat) and Claude Code for code drafting and for submitting and monitoring cluster jobs; design decisions, reviews and replay checks are my own.
+- License: MIT (see `LICENSE`).

@@ -1,0 +1,30 @@
+#!/bin/bash -l
+# eval_template.qsub - NO training: evaluate a checkpoint on 512 (or 2048) parallel envs x 900 steps with scripts/eval_lp_lift.py.
+# Placeholders as in train_template.qsub. Submit:  qsub -v TAG=wa80,PCT=80,ENVS=512 eval_template.qsub
+# Output: $RUN/eval_${TAG}.npz ; the log has the [EVAL] / [J1] / [MOT] lines (G = "[J1] envs with phase DONE AND object still lifted").
+#$ -P ${SGE_PROJECT}
+#$ -N lp_eval
+#$ -j y
+#$ -l h_rt=00:12:00
+#$ -l gpus=1
+#$ -l gpu_t=L40S
+#$ -pe omp 8
+#$ -l mem_per_core=4G
+
+PROJ=${PROJECT_DIR}
+U=$PROJ/users/${SCC_USER}
+REPO=$U/manimo-landerpi-rl
+RUN=$U/lift_landerpi_${TAG}
+LOG=$PROJ/logs/${SCC_USER}/lp_eval_lift_${TAG}_${JOB_ID}.txt
+export PYTHONUNBUFFERED=1
+source "$REPO/scripts/lp_env.sh"
+export LP_HOME=$(python3 "$REPO/scripts/home_pose.py" "$PCT" | cut -d= -f2)
+export LP_ROBOT_USD=${LP_ROBOT_USD:?set LP_ROBOT_USD to the LanderPi USD}
+export EVAL_STEPS=900 REC_REST_Z=0.015 EVAL_MIN_BASE_DIST=0.12 EVAL_OUT="$RUN/eval_${TAG}.npz"
+[ -f "$RUN/model_final.pt" ] || { echo "no model_final.pt in $RUN" | tee -a "$LOG"; exit 1; }
+env -u DISPLAY timeout 480 "$PROJ/scripts/isaaclab_run.sh" env PYTHONPATH="$REPO/task" \
+  ./isaaclab.sh -p "$REPO/scripts/eval_lp_lift.py" \
+  --task Isaac-Lift-LanderPi --checkpoint "$RUN/model_final.pt" --num_envs "${ENVS:-512}" --device cuda:0 >> "$LOG" 2>&1
+rc=$?
+echo "exit code: $rc" | tee -a "$LOG"
+exit $rc
