@@ -35,7 +35,7 @@ Each stage was trained, evaluated against a written pass/fail gate, and only the
 Metric definitions, every curriculum stage and the failed runs are in [docs/results.md](docs/results.md).
 G values from different evaluation conditions are not directly comparable.
 
-**Real robot:** the trained policy `ft6` was run on the physical LanderPi and lifted a cube (single object type; no varied-object test on the real robot).
+**Real robot:** the best-tested checkpoint, `r6`, was run on the physical LanderPi and lifted a cube (single object type; no varied-object test on the real robot). `wa80` is the policy trained to start from the robot's folded HOME pose.
 
 ![Real LanderPi lifting a cube](docs/media/real_robot_cube.gif)
 
@@ -46,7 +46,7 @@ G values from different evaluation conditions are not directly comparable.
 - **Policy:** MLP 35 → 64 → 64 → 6 (ELU), 30 Hz (physics 120 Hz, decimation 4). Outputs: 5 arm joint targets + 1 gripper open/close.
 - **Observations (35):** joint positions and velocities (arm + jaws), last action, object position, TCP-to-object vector, object descriptor (width, height, shape), lying-object features, cone flag. Object terms carry camera-like noise, latency and a field-of-view check.
 - **Domain randomisation:** object mass 10–80 g, friction 0.2–0.8; several object shapes and sizes during the L3 stages; the final stages use 3 cm cubes.
-- **Rewards:** staged reach terms, grasp saturating at the object width, carry-up and lift-band rewards, penalties for joint limits, slip, drops, holding the object at the robot base, wandering while holding, re-grasping, and motion-rule violations.
+- **Rewards:** staged reach terms, grasp saturating at the object width, carry-up and lift-band rewards. **Penalties** (negative weights): joint limits, closing the jaws in the air, knocking the object around, slip in the hand, dropping after lifting, re-opening the jaws after a failed grasp, holding the object raised close to the robot's own base/body, arm swinging back and forth or the hand wandering while holding (`held_action_rate`, `held_still`), joint direction reversals, motions blocked by the motion rule.
 - **Motion rule** (`j1rule.py`): joint 1 state machine, at most two joints moving at a time, no dithering.
 - **Curriculum:** the reset pose moves N % toward HOME per stage, short fine-tunes (10–50 iterations), a pass gate on G per stage.
 
@@ -56,6 +56,7 @@ G values from different evaluation conditions are not directly comparable.
 - **Keep the best, not the last:** 450 more iterations on r6 dropped G from 0.936 to 0.439.
 - **Resuming restores the old learning rate:** two fine-tunes with different requested LRs gave identical files; a small patch now resets the LR after loading.
 - **Big jumps fail, small steps work:** fine-tuning r6 directly at the HOME pose never beat the baseline; moving the start pose in small stages reached 80 %.
+- **Keep each stage short:** r6 had already been trained for about 56,000 iterations. Fine-tuning it from the HOME pose already made it worse within 100 iterations (G 0.906 → 0.865 after +41, about 0.81 after +91 to +141); the 1200-iteration run ended at 0.432. Curriculum stages of 10–50 iterations worked, so each stage is kept short and later fine-tunes start from the best checkpoint, not the last one.
 - **Fixed LR over adaptive LR:** an adaptive schedule diverged to NaN twice in the first stage.
 
 The full story with numbers: [docs/training_journey.md](docs/training_journey.md).

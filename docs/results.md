@@ -99,4 +99,4 @@ Where several seeds/lengths were tried, the selected candidate is listed.
 
 ## Real robot
 
-Real robot: a trained policy lifted a cube on the physical LanderPi (video: `docs/media/real_robot_cube.gif`). Only one object type was tried; no success rate was measured. Checkpoint: `ft6`.
+Real robot: a trained policy lifted a cube on the physical LanderPi (video: `docs/media/real_robot_cube.gif`). Only one object type was tried; no success rate was measured. Checkpoint: `r6`.
