@@ -15,15 +15,22 @@
 
 ## Results (simulation)
 
-| Stage | Model | Metric | Result | Eval envs |
-|---|---|---|---|---|
-| Reach | v2cl | median settled TCP error | 1.49 cm (98.4 % of settled steps within 3 cm) | one recorded rollout |
-| Lift, 30 mm cube | f4b | steps with the cube held ≥ 4 cm | 76 % | one 900-step rollout |
-| Lift, base policy (arm-up start) | r6 | G (grasp done and still lifted) | **0.936** | 512 |
-| | r6 | lifted ≥ 4 cm / no drop | 0.973 / 0.906 | 512 |
-| Same policy started from the real HOME pose | r6 | G | 0.242 | 512 |
-| Start-pose curriculum, 75 % toward HOME | ud75 | G | **0.891** / 0.835 | 512 / 2048 |
-| Start-pose curriculum, 80 % toward HOME | wa80 | G | **0.867** / 0.838 | 512 / 2048 |
+Each stage was trained, evaluated against a written pass/fail gate, and only then built on. G = grasp done **and** object still lifted
+(512 evaluation envs unless noted). G values from different series are not directly comparable (start pose, noise and object set differ).
+
+| Stage | What changed | Model | Result |
+|---|---|---|---|
+| 1. Reach | PPO, fixed learning rate (adaptive LR diverged to NaN) | v2cl | median TCP error **1.49 cm**, 98.4 % of settled steps within 3 cm |
+| 2. Lift a 30 mm cube | 5 reward versions; f3 "hacked" the reward (arm folded onto its body), f4 over-corrected | f2 → f3 → f4 → **f4b** | cube never lifted → 81 % (folded arm) → 29 % → **76 %** of steps held ≥ 4 cm |
+| 3. Camera-like noise | noisy, delayed, dropped-out object estimates | ft5 | lifted ≥ 4 cm 0.855, no drop 0.709 (different metric, no G yet) |
+| 4. Motion rule for the real servos | joint 1 state machine, ≤ 2 joints moving, no dithering | r1 → r2 → r3 → r4 → r5 → **r6** | G 0.859 → 0.908 → 0.912 → 0.891 → 0.912 → **0.936** |
+| | 450 more iterations on r6 | r7 | G 0.439: more training is not always better |
+| 5. Real start pose | r6 started from the robot's folded HOME pose | r6 | G **0.242** |
+| | training directly from HOME (r9–r13) | r9–r13 | G 0.145–0.652 |
+| 6. Start-pose curriculum | move the start pose toward HOME in small steps, short fine-tunes, a G gate per stage | sz10 → sz20 → sz30 → sz40 | G 0.885 → 0.906 → 0.926 → 0.887 (pose 10 → 40 %) |
+| | | tc45 → tc50 → tc55 → ud60 | G 0.920 → 0.889 → 0.916 → 0.881 (pose 45 → 60 %) |
+| | | uc70 → **ud75** → **wa80** | G 0.873 → **0.891** → **0.867** (pose 70 → 80 %); on 2048 envs 0.835 / 0.838 |
+| | 82.5 % and 85 % (10 candidates) | | all failed (G 0.773–0.822) |
 
 Metric definitions, every curriculum stage and the failed runs are in [docs/results.md](docs/results.md).
 G values from different evaluation conditions are not directly comparable.
